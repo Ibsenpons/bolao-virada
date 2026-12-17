@@ -25,6 +25,7 @@
     $('panel').hidden = false;
     syncNewParticipant();
     message(note);
+    await refreshGuesses();
   }
   async function act(path, method, data, note) {
     try { await api(path, method, data); await refresh(note); }
@@ -241,6 +242,52 @@
       await refreshAccess();
     } catch(error) { $('accessMessage').textContent = error.message; }
     finally { button.disabled = false; }
+  });
+  let guesses = [];
+  const guessForm = $('guessForm');
+  const guessParticipants = () => {
+    const paid = new Set(state.payments.filter(p => p.status === 'confirmed').map(p => p.participant_id));
+    return state.participants.filter(p => paid.has(p.id)).sort((a,b) => a.name.localeCompare(b.name,'pt-BR'));
+  };
+  const formatGuess = g => [g.n1,g.n2,g.n3].map(n => String(n).padStart(2,'0')).join(' ');
+  function fillGuess() {
+    const g = guesses.find(g => String(g.participant_id) === guessForm.elements.participant.value);
+    guessForm.elements.numbers.value = g ? formatGuess(g) : '';
+  }
+  function renderGuesses() {
+    const people = guessParticipants();
+    const byId = new Map(guesses.map(g => [g.participant_id,g]));
+    const received = people.filter(p => byId.has(p.id));
+    const selected = guessForm.elements.participant.value;
+    guessForm.elements.participant.replaceChildren(new Option('Selecione o participante',''), ...people.map(p => new Option(p.name + ' (#' + p.id + ')',String(p.id))));
+    guessForm.elements.participant.value = people.some(p => String(p.id) === selected) ? selected : '';
+    fillGuess();
+    $('guessSummary').textContent = received.length + ' de ' + people.length + ' receberam registro · ' + (people.length-received.length) + ' pendentes';
+    const filter = $('guessFilter').value;
+    const visible = people.filter(p => filter === 'all' || (filter === 'received') === byId.has(p.id));
+    $('guessBody').innerHTML = visible.length ? visible.map(p => '<tr><td>' + esc(p.name) + '</td><td>' + (byId.has(p.id) ? formatGuess(byId.get(p.id)) : 'Pendente') + '</td></tr>').join('') : '<tr><td colspan="2">Nenhum registro neste filtro.</td></tr>';
+    const counts = new Map();
+    for (const p of received) for (const n of [byId.get(p.id).n1,byId.get(p.id).n2,byId.get(p.id).n3]) counts.set(n,(counts.get(n)||0)+1);
+    $('guessRanking').textContent = [...counts].sort((a,b)=>b[1]-a[1]||a[0]-b[0]).map(([n,c])=>String(n).padStart(2,'0')+' ('+c+')').join(' · ') || 'Nenhum palpite registrado.';
+  }
+  async function refreshGuesses() {
+    const button = guessForm.querySelector('button');
+    button.disabled = true;
+    try { guesses = (await api('/api/admin/guesses')).guesses; renderGuesses(); button.disabled = false; }
+    catch (error) { $('guessMessage').textContent = 'Palpites indisponíveis: ' + error.message; }
+  }
+  guessForm.elements.participant.addEventListener('change',fillGuess);
+  $('guessFilter').addEventListener('change',()=>{ if(state) renderGuesses(); });
+  guessForm.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const id = guessForm.elements.participant.value;
+    const raw = guessForm.elements.numbers.value.trim().split(/[\s,;]+/);
+    const numbers = raw.map(Number);
+    const note = $('guessMessage'), button = guessForm.querySelector('button');
+    if (!id || raw.length !== 3 || !raw.every(v=>/^\d{1,2}$/.test(v)) || !numbers.every(n=>n>=1&&n<=60) || new Set(numbers).size!==3) { note.textContent='Informe três dezenas distintas de 01 a 60.'; return; }
+    button.disabled = true;
+    try { await api('/api/admin/guesses/'+encodeURIComponent(id),'PATCH',{numbers}); note.textContent='Palpites salvos.'; await refreshGuesses(); }
+    catch(error) { note.textContent=error.message; button.disabled=false; }
   });
   refreshAccess();
   refresh().catch(error => message(error.message, true));
