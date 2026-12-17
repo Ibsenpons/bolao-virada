@@ -72,11 +72,24 @@ async function handleApi(request, env, path) {
   const db = env.DB;
   if (path === '/api/public' && request.method === 'GET') return json(await publicState(db));
   if (path === '/api/admin/state' && request.method === 'GET') return json(await adminState(db));
+  if (path === '/api/admin/guesses' && request.method === 'GET') {
+    return json({ guesses: await all(db, 'SELECT participant_id, n1, n2, n3 FROM participant_guesses ORDER BY participant_id') });
+  }
   if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) return fail('Método não permitido.', 405);
   if (!mutationAllowed(request)) return fail('Origem inválida.', 403);
   const input = request.method === 'DELETE' ? {} : await bodyOf(request);
   let result;
-  if (path === '/api/admin/settings' && request.method === 'PATCH') {
+  if (/^\/api\/admin\/guesses\/\d+$/.test(path) && request.method === 'PATCH') {
+    const id = idOf(path.split('/').at(-1));
+    const numbers = input.numbers;
+    if (!positiveInt(id) || !Array.isArray(numbers) || numbers.length !== 3 ||
+      !numbers.every(n => Number.isInteger(n) && n >= 1 && n <= 60) ||
+      new Set(numbers).size !== 3) return fail('Informe três dezenas distintas de 01 a 60.', 400);
+    const paid = await db.prepare("SELECT participant_id FROM payments WHERE participant_id = ? AND status = 'confirmed'").bind(id).first();
+    if (!paid) return fail('Participante sem pagamento confirmado.', 409);
+    const [n1, n2, n3] = numbers.slice().sort((a,b) => a-b);
+    await db.prepare('INSERT INTO participant_guesses (participant_id, n1, n2, n3) VALUES (?, ?, ?, ?) ON CONFLICT(participant_id) DO UPDATE SET n1=excluded.n1, n2=excluded.n2, n3=excluded.n3, updated_at=CURRENT_TIMESTAMP').bind(id,n1,n2,n3).run();
+  } else if (path === '/api/admin/settings' && request.method === 'PATCH') {
     if (!positiveInt(input.price_cents, 10000000)) return fail('Valor da cota inválido.', 400);
     await db.prepare("UPDATE settings SET value = ? WHERE key = 'share_price_cents'").bind(String(input.price_cents)).run();
   } else if (path === '/api/admin/participants' && request.method === 'POST') {
